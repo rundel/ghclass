@@ -168,19 +168,6 @@ find_file = function(repo, file, verbose = TRUE){
   )
 }
 
-
-file_exists = function(repo, path, branch = NULL){
-  arg_is_chr(repo, path)
-  arg_is_chr(branch, allow_null = TRUE)
-
-  files = repo_files(repo, branch)
-
-  purrr::map_lgl(path, ~.x %in% files[["path"]])
-
-}
-
-
-
 check_file_modification = function(repo, path, branch){
   arg_is_chr_scalar(repo, path, branch)
   commits = repo_commits(repo, branch = branch, path = path)

@@ -8,223 +8,408 @@ local_files = function(..., .local_envir = parent.frame()) {
   names(contents)
 }
 
-# Records the commits that would be made, existing gives the paths already in the repo
-local_mock_repo = function(existing = character(), sha = "head", commit = NULL, .env = parent.frame()) {
-  calls = new.env()
-  calls[["commits"]] = list()
-  calls[["puts"]] = list()
+abc_files = function(.local_envir = parent.frame()) {
+  local_files(
+    a.txt = charToRaw("a"), b.txt = charToRaw("b"), c.txt = charToRaw("c"),
+    .local_envir = .local_envir
+  )
+}
+
+api_abort = function(status) {
+  stop(structure(
+    class = c("github_error", paste0("http_error_", status), "error", "condition"),
+    list(message = paste("api", status))
+  ))
+}
+
+entry = function(path, type = "blob") list(path = path, type = type)
+
+# Mocks only the requests, a number in place of a response gives an error with that status
+local_mock_github = function(repo = list(), ref = "head", tree = list(), truncated = FALSE, put = NULL,
+                             commit = NULL, commits = list(), details = list(), .env = parent.frame()) {
+  log = new.env()
+  log[["requests"]] = character()
+  log[["inputs"]] = list()
+  log[["puts"]] = list()
+
+  respond = function(x, value) if (is.numeric(x)) api_abort(x) else value
 
   local_mocked_bindings(
-    file_exists = function(repo, path, branch = NULL) path %in% existing,
-    repo_head = function(repo, branch = NULL) {
-      list(branch = if (is.null(branch)) "main" else branch, sha = sha)
-    },
-    github_api_repo_tree = function(repo, sha) {
-      calls[["tree_sha"]] = sha
-      list(tree = purrr::map(existing, ~list(path = .x)))
-    },
-    repo_put_file = function(repo, path, content, message, branch, verbose) {
-      calls[["puts"]] = c(calls[["puts"]], list(list(repo = repo, path = path, message = message)))
-      ok_result(list(commit = list(sha = "first")))
-    },
-    github_api_commit_files = function(repo, branch, head, path, content, message) {
-      calls[["commits"]] = c(calls[["commits"]], list(
-        list(repo = repo, branch = branch, head = head, path = path, content = content, message = message)
-      ))
-      if (is.function(commit)) commit(repo) else list(oid = "new")
+    github_get_token = function() "token",
+    ghclass_api_v3_req = function(endpoint, ...) {
+      args = list(...)
+      log[["requests"]] = c(log[["requests"]], endpoint)
+      name = paste0(args[["owner"]], "/", args[["repo"]])
+
+      if (endpoint == "GET /repos/:owner/:repo") {
+        utils::modifyList(list(full_name = name, default_branch = "main", archived = FALSE), repo)
+      } else if (grepl("/git/ref/", endpoint)) {
+        log[["ref"]] = args[["ref"]]
+        respond(ref, list(object = list(sha = ref)))
+      } else if (grepl("/git/trees/", endpoint)) {
+        log[["tree"]] = args[["sha"]]
+        respond(tree, list(tree = tree, truncated = truncated))
+      } else if (grepl("/contents/", endpoint) && grepl("^GET", endpoint)) {
+        api_abort(404)
+      } else if (grepl("^PUT", endpoint)) {
+        log[["puts"]] = c(log[["puts"]], list(c(args, repo_name = name)))
+        respond(put, list(commit = list(sha = "first")))
+      } else if (grepl("/commits$", endpoint)) {
+        log[["commits_branch"]] = args[["sha"]]
+        commits
+      } else if (grepl("/commits/:ref$", endpoint)) {
+        details
+      } else {
+        stop("Unexpected request ", endpoint)
+      }
     },
     .env = .env
   )
 
-  calls
+  local_mocked_bindings(
+    POST = function(url, ..., body) {
+      log[["query"]] = body[["query"]]
+      log[["inputs"]] = c(log[["inputs"]], list(body[["variables"]][["input"]]))
+      res = if (is.null(commit)) list() else commit(body[["variables"]][["input"]])
+      structure(
+        list(
+          status_code = if (is.null(res[["status"]])) 200L else res[["status"]],
+          headers = res[["headers"]], res = res[["content"]]
+        ),
+        class = "response"
+      )
+    },
+    content = function(x, ...) {
+      if (is.null(x[["res"]]))
+        list(data = list(createCommitOnBranch = list(commit = list(oid = "new", url = "url"))))
+      else
+        x[["res"]]
+    },
+    .package = "httr", .env = .env
+  )
+
+  log
 }
+
+run_add = function(...) {
+  res = NULL
+  out = cli::cli_fmt({ res = repo_add_file(...) })
+  list(res = res, out = out)
+}
+
+paths = function(input) purrr::map_chr(input[["fileChanges"]][["additions"]], "path")
+contents = function(input) purrr::map_chr(input[["fileChanges"]][["additions"]], "contents")
+messages = function(res) purrr::map_chr(res, ~conditionMessage(error(.x)))
 
 test_that("multiple files are added in one commit per repo", {
   local_status_output()
   files = local_files(a.txt = charToRaw("a"), b.bin = as.raw(c(0, 255)), empty = raw())
-  calls = local_mock_repo()
+  log = local_mock_github()
 
-  out = cli::cli_fmt(res <- repo_add_file(c("org/r1", "org/r2"), files, repo_folder = "d"))
+  x = run_add(c("org/r1", "org/r2"), files, repo_folder = "d")
 
-  expect_equal(purrr::map_chr(calls[["commits"]], "repo"), c("org/r1", "org/r2"))
-  expect_length(calls[["puts"]], 0)
-  commit = calls[["commits"]][[1]]
-  expect_equal(commit[["path"]], c("d/a.txt", "d/b.bin", "d/empty"))
-  expect_equal(commit[["content"]], list(charToRaw("a"), as.raw(c(0, 255)), raw()))
-  expect_equal(commit[["message"]], "Adding 3 files")
-  expect_equal(commit[c("branch", "head")], list(branch = "main", head = "head"))
-  expect_equal(calls[["tree_sha"]], "head")
-  expect_length(out, 6)
-  expect_equal(lengths(res), c(3, 3))
+  expect_length(log[["inputs"]], 2)
+  expect_length(log[["puts"]], 0)
+  expect_match(log[["query"]], "mutation($input: CreateCommitOnBranchInput!)", fixed = TRUE)
+  expect_match(log[["query"]], "createCommitOnBranch(input: $input)", fixed = TRUE)
+
+  input = log[["inputs"]][[1]]
+  expect_equal(input[["branch"]], list(repositoryNameWithOwner = "org/r1", branchName = "main"))
+  expect_equal(input[["expectedHeadOid"]], "head")
+  expect_equal(input[["message"]], list(headline = "Adding 3 files"))
+  expect_equal(paths(input), c("d/a.txt", "d/b.bin", "d/empty"))
+  expect_equal(contents(input), c("YQ==", "AP8=", ""))
+  expect_equal(log[["inputs"]][[2]][["branch"]][["repositoryNameWithOwner"]], "org/r2")
+
+  expect_equal(log[["ref"]], "heads/main")
+  expect_equal(log[["tree"]], "head")
+  expect_length(x[["out"]], 6)
+  expect_equal(lengths(x[["res"]]), c(3, 3))
+  expect_equal(result(x[["res"]][[1]][[1]])[["oid"]], "new")
 })
 
-test_that("a single file still uses repo_put_file()", {
+test_that("branch and message are used for the commit", {
   local_status_output()
-  file = local_files(a.txt = charToRaw("a"))
-  calls = local_mock_repo()
+  files = abc_files()
+  log = local_mock_github()
 
-  cli::cli_fmt(repo_add_file("org/r1", file))
-  expect_length(calls[["puts"]], 1)
-  expect_null(calls[["puts"]][[1]][["message"]])
-  expect_length(calls[["commits"]], 0)
+  run_add("org/r1", files, branch = "a/b", message = "Title\n- one\n\n- two")
+  expect_equal(log[["ref"]], "heads/a/b")
+  expect_equal(log[["inputs"]][[1]][["branch"]][["branchName"]], "a/b")
+  expect_equal(log[["inputs"]][[1]][["message"]], list(headline = "Title\n- one\n\n- two"))
+
+  run_add("org/r1", files, branch = "refs/heads/dev")
+  expect_equal(log[["ref"]], "heads/dev")
+  expect_equal(log[["inputs"]][[2]][["branch"]][["branchName"]], "dev")
+})
+
+test_that("a renamed repo is committed to using its current name", {
+  local_status_output()
+  files = abc_files()
+  log = local_mock_github(repo = list(full_name = "org/new"))
+  run_add("org/old", files)
+  expect_equal(log[["inputs"]][[1]][["branch"]][["repositoryNameWithOwner"]], "org/new")
+})
+
+test_that("a single file is added using the contents API", {
+  local_status_output()
+  files = local_files(a.txt = charToRaw("a"), empty = raw())
+  log = local_mock_github(tree = list(entry("a.txt")))
+
+  x = run_add("org/r1", files[1])
+  expect_match(messages(x[["res"]][[1]]), "File already exists")
+  expect_length(log[["puts"]], 0)
+
+  # Capturing output with cli_fmt() would also capture the default message
+  suppressMessages({
+    repo_add_file("org/r1", files[1], overwrite = TRUE)
+    repo_add_file("org/r1", files[2])
+  })
+  expect_length(log[["inputs"]], 0)
+  expect_equal(purrr::map_chr(log[["puts"]], "path"), c("a.txt", "empty"))
+  expect_equal(purrr::map_chr(log[["puts"]], "content"), c("YQ==", ""))
+  expect_equal(log[["puts"]][[1]][["message"]], "Adding file a.txt")
 })
 
 test_that("existing files are only replaced when overwrite = TRUE", {
   local_status_output()
-  files = local_files(a.txt = charToRaw("a"), b.txt = charToRaw("b"), c.txt = charToRaw("c"))
-  calls = local_mock_repo(existing = "b.txt")
+  files = abc_files()
+  log = local_mock_github(tree = list(entry("b.txt")))
 
-  out = cli::cli_fmt(with_progress(res <- repo_add_file("org/r1", files)))
-  expect_equal(calls[["commits"]][[1]][["path"]], c("a.txt", "c.txt"))
-  expect_equal(purrr::map_lgl(res[[1]], failed), c(FALSE, TRUE, FALSE))
-  expect_equal(out[1], "x Failed to add file \"b.txt\" to repo \"org/r1\".")
-  expect_equal(out[length(out)], "x Added 2 of 3 files, 1 failed")
+  x = with_progress(run_add("org/r1", files))
+  expect_equal(paths(log[["inputs"]][[1]]), c("a.txt", "c.txt"))
+  expect_equal(contents(log[["inputs"]][[1]]), c("YQ==", "Yw=="))
+  expect_equal(log[["inputs"]][[1]][["message"]][["headline"]], "Adding 2 files")
+  expect_equal(purrr::map_lgl(x[["res"]][[1]], failed), c(FALSE, TRUE, FALSE))
+  expect_equal(x[["out"]][1], "x Failed to add file \"b.txt\" to repo \"org/r1\".")
+  expect_equal(x[["out"]][length(x[["out"]])], "x Added 2 of 3 files, 1 failed")
 
-  cli::cli_fmt(repo_add_file("org/r1", files, overwrite = TRUE))
-  expect_equal(calls[["commits"]][[2]][["path"]], files)
+  run_add("org/r1", files[1:2])
+  expect_equal(log[["inputs"]][[2]][["message"]][["headline"]], "Adding file a.txt")
 
-  calls = local_mock_repo(existing = files)
-  cli::cli_fmt(res <- repo_add_file("org/r1", files))
-  expect_length(calls[["commits"]], 0)
-  expect_true(all(purrr::map_lgl(res[[1]], failed)))
+  run_add("org/r1", files, overwrite = TRUE)
+  expect_equal(paths(log[["inputs"]][[3]]), files)
+
+  log = local_mock_github(tree = purrr::map(files, entry))
+  x = run_add("org/r1", files)
+  expect_length(log[["inputs"]], 0)
+  expect_match(messages(x[["res"]][[1]]), "File already exists")
 })
 
-test_that("a failed commit only affects its own repo", {
+test_that("files that conflict with a directory or file do not stop the others", {
   local_status_output()
-  files = local_files(a.txt = charToRaw("a"), b.txt = charToRaw("b"))
-  local_mock_repo(commit = function(repo) {
-    if (repo == "org/r1") stop("Expected branch to point to \"head\" but it did not.")
-    list(oid = "new")
-  })
+  files = local_files("a.txt" = charToRaw("a"), "b/c/d.txt" = charToRaw("b"), "e.txt" = charToRaw("c"))
+  log = local_mock_github(tree = list(entry("a.txt", "tree"), entry("b")))
 
-  out = cli::cli_fmt(with_progress(res <- repo_add_file(c("org/r1", "org/r2"), files)))
-  expect_true(all(purrr::map_lgl(res[[1]], failed)))
-  expect_true(all(purrr::map_lgl(res[[2]], succeeded)))
-  expect_equal(out[length(out)], "x Added 2 of 4 files, 2 failed")
+  x = run_add("org/r1", files, preserve_path = TRUE, overwrite = TRUE)
+  expect_equal(paths(log[["inputs"]][[1]]), "e.txt")
+  expect_match(conditionMessage(error(x[["res"]][[1]][[1]])), "directory with this path")
+  expect_match(conditionMessage(error(x[["res"]][[1]][[2]])), "file exists where a directory")
 })
 
-test_that("a rate limited commit stops the remaining repos", {
+test_that("existing files are not overwritten when they cannot all be listed", {
   local_status_output()
-  files = local_files(a.txt = charToRaw("a"), b.txt = charToRaw("b"))
-  calls = local_mock_repo(commit = function(repo) {
-    cli::cli_abort("secondary rate limit", class = "ghclass_graphql_rate_limit")
-  })
+  files = abc_files()
+  log = local_mock_github(truncated = TRUE)
 
-  cli::cli_fmt(
-    expect_error(repo_add_file(c("org/r1", "org/r2"), files), class = "ghclass_rate_limit_error")
-  )
-  expect_length(calls[["commits"]], 1)
+  expect_match(messages(run_add("org/r1", files)[["res"]][[1]]), "too many files")
+  expect_match(messages(run_add("org/r1", files[1])[["res"]][[1]]), "too many files")
+  expect_length(log[["inputs"]], 0)
+  expect_length(log[["puts"]], 0)
+
+  run_add("org/r1", files, overwrite = TRUE)
+  expect_length(log[["inputs"]], 1)
+})
+
+test_that("files can be added to a repo that has commits but no files", {
+  local_status_output()
+  files = abc_files()
+  log = local_mock_github(tree = 404)
+  run_add("org/r1", files)
+  expect_equal(paths(log[["inputs"]][[1]]), files)
 })
 
 test_that("the first file is added separately to an empty repo", {
   local_status_output()
-  files = local_files(a.txt = charToRaw("a"), b.txt = charToRaw("b"), c.txt = charToRaw("c"))
-  calls = local_mock_repo(sha = NULL)
+  files = local_files(.gitkeep = raw(), b.txt = charToRaw("b"), c.txt = charToRaw("c"))
+  log = local_mock_github(ref = 409)
 
-  cli::cli_fmt(res <- repo_add_file("org/r1", files))
-  expect_equal(calls[["puts"]][[1]][["path"]], "a.txt")
-  expect_equal(calls[["commits"]][[1]][c("head", "path")], list(head = "first", path = c("b.txt", "c.txt")))
-  expect_true(all(purrr::map_lgl(res[[1]], succeeded)))
+  x = run_add("org/r1", files)
+  expect_equal(purrr::map_chr(log[["puts"]], "path"), ".gitkeep")
+  expect_equal(log[["puts"]][[1]][["content"]], "")
+  expect_equal(paths(log[["inputs"]][[1]]), c("b.txt", "c.txt"))
+  expect_equal(log[["inputs"]][[1]][["expectedHeadOid"]], "first")
+  expect_true(all(purrr::map_lgl(x[["res"]][[1]], succeeded)))
+
+  log = local_mock_github(ref = 409, put = 403)
+  expect_equal(messages(run_add("org/r1", files)[["res"]][[1]]), rep("api 403", 3))
+  expect_length(log[["inputs"]], 0)
 })
 
-test_that("files that map to the same path are rejected before any request", {
-  files = local_files("x/a.txt" = charToRaw("a"), "y/a.txt" = charToRaw("b"))
-  calls = local_mock_repo()
-  expect_error(repo_add_file("org/r1", files), "same path")
-  expect_length(calls[["commits"]], 0)
-
+test_that("failures before the commit are reported for every file", {
   local_status_output()
-  cli::cli_fmt(repo_add_file("org/r1", files, preserve_path = TRUE))
-  expect_equal(calls[["commits"]][[1]][["path"]], files)
-})
-
-test_that("github_api_commit_files() encodes files and checks for a commit", {
-  sent = NULL
-  response = list(data = list(createCommitOnBranch = list(commit = list(oid = "new"))))
-  local_mocked_bindings(
-    github_api_v4_graphql = function(query, variables) {
-      sent <<- variables[["input"]]
-      response
-    }
-  )
-  commit = function(message) {
-    github_api_commit_files("org/r1", "main", "head", c("a", "b"), list(as.raw(c(0, 255)), raw()), message)
+  files = abc_files()
+  check = function(msg, ...) {
+    log = local_mock_github(...)
+    expect_equal(messages(run_add("org/r1", files, branch = "dev")[["res"]][[1]]), rep(msg, 3))
+    expect_length(log[["inputs"]], 0)
   }
 
-  expect_equal(commit("Title\n\nBody\nmore"), list(oid = "new"))
-  expect_equal(sent[["message"]], list(headline = "Title", body = "Body\nmore"))
-  expect_equal(
-    sent[["fileChanges"]][["additions"]],
-    list(list(path = "a", contents = "AP8="), list(path = "b", contents = ""))
-  )
-
-  response = list(data = NULL)
-  expect_error(commit("Title"), "did not create the commit")
-  expect_equal(sent[["message"]], list(headline = "Title", body = ""))
+  check("Branch dev does not exist.", ref = 404)
+  check("Repository is archived and is read-only.", repo = list(archived = TRUE))
+  check("api 500", ref = 500)
+  check("api 500", tree = 500)
 })
 
-test_that("github_api_v4_graphql() reports gateway, rate limit, and query errors", {
-  status = 504L
-  content = ""
-  local_mocked_bindings(github_get_token = function() "token")
-  local_mocked_bindings(
-    POST = function(...) structure(list(status_code = status, headers = list()), class = "response"),
-    content = function(...) content,
-    .package = "httr"
-  )
+test_that("a rejected commit only affects its own repo", {
+  local_status_output()
+  files = abc_files()
+  local_mock_github(commit = function(input) {
+    if (input[["branch"]][["repositoryNameWithOwner"]] == "org/r1")
+      list(content = list(errors = list(list(message = "Expected branch to point to {x}"))))
+  })
 
-  expect_error(github_api_v4_graphql("query"), class = "ghclass_graphql_timeout")
+  x = with_progress(run_add(c("org/r1", "org/r2"), files))
+  expect_equal(messages(x[["res"]][[1]]), rep("Expected branch to point to {x}", 3))
+  expect_true(all(purrr::map_lgl(x[["res"]][[2]], succeeded)))
+  expect_equal(x[["out"]][length(x[["out"]])], "x Added 3 of 6 files, 3 failed")
 
-  status = 500L
-  expect_error(github_api_v4_graphql("query"), "500.*Internal Server Error")
+  local_mock_github(commit = function(input) list(content = list(data = NULL)))
+  expect_match(messages(run_add("org/r1", files)[["res"]][[1]]), "did not create the commit")
+})
 
-  status = 403L
-  content = list(message = "You have exceeded a secondary rate limit.")
-  err = tryCatch(github_api_v4_graphql("query", max_retries = 0), error = identity)
-  expect_true(is_rate_limit_error(err))
+test_that("a rate limited commit stops the remaining repos", {
+  local_status_output()
+  files = abc_files()
+  local_mocked_bindings(Sys.sleep = function(...) NULL, .package = "base")
+  log = local_mock_github(commit = function(input) {
+    list(status = 403L, content = list(message = "You have exceeded a secondary rate limit"))
+  })
 
-  content = list(message = "Resource not accessible")
-  err = tryCatch(github_api_v4_graphql("query", max_retries = 0), error = identity)
-  expect_match(conditionMessage(err), "Resource not accessible")
-  expect_false(is_rate_limit_error(err))
+  expect_error(run_add(c("org/r1", "org/r2"), files), class = "ghclass_rate_limit_error")
+  expect_equal(unique(purrr::map_chr(log[["inputs"]], ~.x[["branch"]][["repositoryNameWithOwner"]])), "org/r1")
+})
 
-  status = 200L
-  content = list(errors = list(list(message = "Bad {path}")))
-  expect_error(github_api_v4_graphql("query"), "Bad {path}", fixed = TRUE)
+test_that("invalid files are rejected before any request", {
+  files = local_files("x/a.txt" = charToRaw("a"), "y/a.txt" = charToRaw("b"))
+  log = local_mock_github()
+
+  expect_error(repo_add_file("org/r1", files), "same path")
+  expect_error(repo_add_file("org/r1", c(files[1], "y")), "Only files can be added")
+  expect_error(repo_add_file("org/r1", fs::path_abs(files), preserve_path = TRUE), "not a relative path")
+  expect_error(repo_add_file("org/r1", files[1], repo_folder = "../b"), "not a relative path")
+  withr::with_dir("x", expect_error(
+    repo_add_file("org/r1", c("a.txt", "../y/a.txt"), repo_folder = "b", preserve_path = TRUE),
+    "not a relative path"
+  ))
+  expect_equal(repo_add_file(c("org/r1", "org/r2"), character()), list())
+  expect_length(log[["requests"]], 0)
+})
+
+test_that("paths in the repo are normalized and results keep the names of the files", {
+  local_status_output()
+  files = local_files("x/a.txt" = charToRaw("a"), "y/a.txt" = charToRaw("b"))
+  log = local_mock_github()
+
+  x = run_add("org/r1", c(one = "./x/a.txt", two = "y/a.txt"), repo_folder = "/b/", preserve_path = TRUE)
+  expect_equal(paths(log[["inputs"]][[1]]), c("b/x/a.txt", "b/y/a.txt"))
+  expect_named(x[["res"]][[1]], c("one", "two"))
 })
 
 test_that("a warning is given once when the files are too large for one commit", {
   local_status_output()
-  files = local_files(a.bin = raw(15e6), b.bin = raw(6e6))
-  local_mock_repo()
+  files = local_files(a.bin = raw(21e6), b.bin = raw(1), c.bin = raw(19e6))
+  local_mock_github()
 
-  warnings = testthat::capture_warnings(
-    cli::cli_fmt(repo_add_file(c("org/r1", "org/r2"), files))
-  )
+  warnings = testthat::capture_warnings(run_add(c("org/r1", "org/r2"), files[1:2]))
   expect_length(warnings, 1)
   expect_match(warnings, "total 21 MB")
-  expect_no_warning(cli::cli_fmt(repo_add_file("org/r1", files[1])))
+  expect_no_warning(run_add("org/r1", files[1]))
+  expect_no_warning(run_add("org/r1", files[2:3]))
 })
 
-test_that("a commit that is created after a timeout is reported as added", {
-  cur = NULL
-  find = find_timed_out_commit
-  local_mocked_bindings(
-    github_api_v4_graphql = function(...) stop(rlang::error_cnd("ghclass_graphql_timeout")),
-    github_api_branch_get_ref = function(...) cur,
-    find_timed_out_commit = function(...) find(..., tries = 2, wait = 0)
-  )
-  commit = function() github_api_commit_files("org/r1", "main", "head", "a", list(raw()), "Title\n\nBody")
+test_that("a commit that is created after a timeout is found", {
+  sleeps = 0
+  local_mocked_bindings(Sys.sleep = function(...) sleeps <<- sleeps + 1, .package = "base")
 
-  cur = list(
-    sha = "new", html_url = "url", commit = list(message = "Title\n\nBody"),
+  ours = list(
+    sha = "ours", html_url = "url", commit = list(message = "Title\n\nBody"),
     parents = list(list(sha = "head"))
   )
-  expect_equal(commit(), list(oid = "new", url = "url"))
+  later = list(sha = "later", commit = list(message = "Other"), parents = list(list(sha = "ours")))
+  timeout = function(input) list(status = 504L, content = "")
+  add = function(commits, files = "a", commit = timeout, message = "Title\r\n\r\nBody ") {
+    log <<- local_mock_github(
+      commit = commit, commits = commits, details = list(files = purrr::map(files, ~list(filename = .x)))
+    )
+    github_api_commit_files("org/r1", "dev", "head", c("a", "b"), list(raw(), raw()), message)
+  }
+  log = NULL
 
-  cur[["commit"]][["message"]] = "Someone else's commit"
-  expect_error(commit(), "timed out")
+  expect_equal(add(list(later, ours)), list(oid = "ours", url = "url"))
+  expect_equal(log[["commits_branch"]], "dev")
+  expect_equal(sleeps, 1)
 
-  cur = list(sha = "head", commit = list(message = "Title"), parents = list(list(sha = "old")))
-  expect_error(commit(), "timed out")
+  for (commit in list(
+    function(input) list(status = 502L, content = ""),
+    function(input) stop("Empty reply from server"),
+    function(input) list(content = list(errors = list(list(message = "This may be the result of a timeout"))))
+  ))
+    expect_equal(add(list(ours), commit = commit)[["oid"]], "ours")
+
+  sleeps = 0
+  expect_error(add(list(later)), "commit was not found")
+  expect_equal(sleeps, 6)
+  expect_error(add(list(ours), files = c("a", "z")), "commit was not found")
+  expect_error(add(list(ours), message = "Different"), "commit was not found")
+  ours[["parents"]] = list(list(sha = "older"))
+  expect_error(add(list(ours)), "commit was not found")
+})
+
+test_that("looking for a commit continues after a failed request", {
+  tries = 0
+  local_mocked_bindings(Sys.sleep = function(...) NULL, .package = "base")
+  local_mocked_bindings(
+    github_api_recent_commits = function(...) {
+      tries <<- tries + 1
+      if (tries == 1) stop("server error")
+      list(list(sha = "ours", commit = list(message = "m"), parents = list(list(sha = "head"))))
+    },
+    github_api_commit_details = function(...) list(files = list())
+  )
+  expect_equal(find_timed_out_commit("org/r1", "main", "head", "a", "m")[["oid"]], "ours")
+})
+
+test_that("github_api_v4_graphql() classifies errors and only retries rate limits", {
+  local_mocked_bindings(Sys.sleep = function(...) NULL, .package = "base")
+  run = function(status, content, headers = list()) {
+    log = local_mock_github(commit = function(input) list(status = status, content = content, headers = headers))
+    err = suppressMessages(tryCatch(github_api_v4_graphql("query"), error = identity))
+    list(msg = conditionMessage(err), limited = is_rate_limit_error(err), n = length(log[["inputs"]]), err = err)
+  }
+
+  x = run(504L, "")
+  expect_equal(x[["msg"]], "GitHub API v4 error code (504) - Gateway Timeout")
+  expect_s3_class(x[["err"]], "ghclass_graphql_timeout")
+
+  expect_equal(run(520L, "")[["msg"]], "GitHub API v4 error code (520) - Unknown error")
+
+  x = run(403L, list(message = "Protected by {SAML}"))
+  expect_equal(x[["msg"]], "GitHub API v4 error code (403) - Protected by {SAML}")
+  expect_false(x[["limited"]])
+  expect_equal(x[["n"]], 1)
+
+  for (msg in c("a secondary rate limit", "triggered an abuse detection mechanism", "was submitted too quickly")) {
+    x = run(403L, list(message = msg))
+    expect_true(x[["limited"]])
+    expect_equal(x[["n"]], 4)
+  }
+
+  x = run(429L, "")
+  expect_true(x[["limited"]])
+  expect_match(x[["msg"]], "429.*Too Many Requests")
+
+  x = run(403L, list(message = "API rate limit exceeded"), list(`x-ratelimit-remaining` = "0"))
+  expect_equal(x[["n"]], 4)
+  expect_false(x[["limited"]])
 })

@@ -1,6 +1,10 @@
 # ghclass (development version)
 
-* `repo_add_file()` now adds multiple files to a repo in a single commit, warns when they total more than 20 MB, and gives an error if two files have the same path in the repo (#133).
+* `repo_add_file()` now adds multiple files to a repo in a single commit (#133).
+
+* `repo_add_file()` now warns when files total more than 20 MB, and gives an error for directories, paths outside of the repo, and files that have the same path in the repo.
+
+* `repo_add_file()` and `repo_put_file()` can now add empty files.
 
 * Added the missing `description` field to the R Markdown templates so they work with `rmarkdown::draft()` (#132).
 

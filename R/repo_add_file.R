@@ -31,10 +31,14 @@ repo_add_file = function(repo, file, message = NULL, repo_folder = NULL, branch 
   if (length(missing_files) != 0)
     cli_stop("Unable to locate the following file{?s}: {.val {missing_files}}")
 
-  gh_path = if (preserve_path) file else fs::path_file(file)
-  if (!is.null(repo_folder))
-    gh_path = fs::path(repo_folder, gh_path)
-  gh_path = as.character(fs::path_norm(gh_path))
+  dirs = file[fs::is_dir(file)]
+  if (length(dirs) != 0)
+    cli_stop("Only files can be added, the following {?is a/are} director{?y/ies}: {.val {dirs}}")
+
+  if (length(file) == 0)
+    return(invisible(list()))
+
+  gh_path = repo_file_path(file, repo_folder, preserve_path)
 
   dup_paths = unique(gh_path[duplicated(gh_path)])
   if (length(dup_paths) != 0)
@@ -63,7 +67,7 @@ repo_add_file = function(repo, file, message = NULL, repo_folder = NULL, branch 
         res = add_files(repo, gh_path, file, message, branch, overwrite)
 
         purrr::map2(
-          res, gh_path,
+          rlang::set_names(res, names(file)), gh_path,
           function(res, gh_path) {
             status_msg(
               res,
@@ -79,21 +83,34 @@ repo_add_file = function(repo, file, message = NULL, repo_folder = NULL, branch 
   invisible(res)
 }
 
+repo_file_path = function(file, repo_folder, preserve_path) {
+  path = fs::path_norm(if (preserve_path) file else fs::path_file(file))
+  folder = if (is.null(repo_folder)) "." else fs::path_norm(sub("^/+", "", repo_folder))
+
+  outside = c(
+    file[fs::is_absolute_path(path) | grepl("^\\.\\.(/|$)", path)],
+    repo_folder[grepl("^\\.\\.(/|$)", folder)]
+  )
+  if (length(outside) != 0)
+    cli_stop("The following {?is/are} not a relative path within the repository: {.val {outside}}")
+
+  as.character(fs::path_norm(fs::path(folder, path)))
+}
+
 # Returns a purrr::safely() style result for each file, files that are committed
 # together share the result of their commit
 add_files = function(repo, path, file, message, branch, overwrite) {
-  exists_result = failed_result("File already exists, re-run with overwrite = TRUE to replace it.")
-
   if (length(file) == 1) {
-    if (!overwrite && file_exists(repo, path, branch))
-      return(list(exists_result))
+    res = if (!overwrite) path_conflicts(repo, branch, path, overwrite)
+    if (!is.null(res[[1]]))
+      return(res)
 
     return(list(
       repo_put_file(repo, path, read_bin_file(file), message, branch, verbose = FALSE)
     ))
   }
 
-  res = rep(list(exists_result), length(file))
+  res = vector("list", length(file))
 
   head = purrr::safely(repo_head)(repo, branch)
   if (failed(head)) {
@@ -104,26 +121,21 @@ add_files = function(repo, path, file, message, branch, overwrite) {
 
   # An empty repo has no commit to build on, so its first file has to be added separately
   if (is.null(head[["sha"]])) {
-    res[[1]] = repo_put_file(repo, path[1], read_bin_file(file[1]), message, branch, verbose = FALSE)
+    res[[1]] = repo_put_file(
+      head[["repo"]], path[1], read_bin_file(file[1]), message, head[["branch"]], verbose = FALSE
+    )
     if (failed(res[[1]])) {
       res[] = res[1]
       return(res)
     }
     head[["sha"]] = result(res[[1]])[["commit"]][["sha"]]
-    add = seq_along(file) > 1
-  } else if (overwrite) {
-    add = rep(TRUE, length(file))
   } else {
     # Checking the commit being built on ensures that a file added in the meantime
     # causes the commit to be rejected rather than being overwritten
-    tree = purrr::safely(github_api_repo_tree)(repo, head[["sha"]])
-    if (failed(tree)) {
-      res[] = list(tree)
-      return(res)
-    }
-    add = !path %in% purrr::map_chr(result(tree)[["tree"]], "path")
+    res = path_conflicts(head[["repo"]], head[["sha"]], path, overwrite)
   }
 
+  add = purrr::map_lgl(res, is.null)
   if (!any(add))
     return(res)
 
@@ -133,24 +145,79 @@ add_files = function(repo, path, file, message, branch, overwrite) {
 
   res[add] = list(
     purrr::safely(github_api_commit_files)(
-      repo, head[["branch"]], head[["sha"]], path[add], purrr::map(file[add], read_bin_file), message
+      head[["repo"]], head[["branch"]], head[["sha"]],
+      path[add], purrr::map(file[add], read_bin_file), message
     )
   )
 
   res
 }
 
+file_exists_result = function() {
+  failed_result("File already exists, re-run with overwrite = TRUE to replace it.")
+}
+
+# Returns a failed result for each path that cannot be added and NULL for the rest
+path_conflicts = function(repo, sha, path, overwrite) {
+  # GitHub gives a 409 for an empty repo and a 404 for a commit without any files
+  tree = purrr::safely(github_api_repo_tree)(repo, sha)
+  tree = allow_error(tree, class = c("http_error_404", "http_error_409"), result = list(tree = list()))
+  if (failed(tree))
+    return(rep(list(tree), length(path)))
+
+  if (!overwrite && isTRUE(result(tree)[["truncated"]])) {
+    res = failed_result(
+      "The repo has too many files to check which already exist, use overwrite = TRUE to add files anyway."
+    )
+    return(rep(list(res), length(path)))
+  }
+
+  entries = result(tree)[["tree"]]
+  cur_path = purrr::map_chr(entries, "path")
+  is_dir = purrr::map_chr(entries, "type") == "tree"
+
+  purrr::map(
+    path,
+    function(path) {
+      parts = strsplit(path, "/", fixed = TRUE)[[1]]
+      parents = purrr::accumulate(parts, paste, sep = "/")[-length(parts)]
+
+      if (path %in% cur_path[is_dir])
+        failed_result("A directory with this path already exists.")
+      else if (any(parents %in% cur_path[!is_dir]))
+        failed_result("A file exists where a directory is needed.")
+      else if (!overwrite && path %in% cur_path)
+        file_exists_result()
+    }
+  )
+}
+
+github_api_branch_ref = function(repo, branch) {
+  ghclass_api_v3_req(
+    endpoint = "GET /repos/:owner/:repo/git/ref/:ref",
+    owner = get_repo_owner(repo),
+    repo = get_repo_name(repo),
+    ref = paste0("heads/", branch)
+  )
+}
+
 # The sha is NULL if the repo is empty
 repo_head = function(repo, branch = NULL) {
-  if (is.null(branch))
-    branch = github_api_repo(repo)[["default_branch"]]
+  info = github_api_repo(repo)
+  if (isTRUE(info[["archived"]]))
+    stop("Repository is archived and is read-only.", call. = FALSE)
+
+  # The GraphQL API does not follow redirects from a repo's previous name
+  repo = info[["full_name"]]
+  branch = if (is.null(branch)) info[["default_branch"]] else sub("^refs/heads/", "", branch)
 
   sha = tryCatch(
-    github_api_branch_get_ref(repo, branch)[["sha"]],
-    http_error_409 = function(e) NULL
+    github_api_branch_ref(repo, branch)[["object"]][["sha"]],
+    http_error_409 = function(e) NULL,
+    http_error_404 = function(e) stop("Branch ", branch, " does not exist.", call. = FALSE)
   )
 
-  list(branch = branch, sha = sha)
+  list(repo = repo, branch = branch, sha = sha)
 }
 
 github_api_commit_files = function(repo, branch, head, path, content, message) {
@@ -162,22 +229,14 @@ github_api_commit_files = function(repo, branch, head, path, content, message) {
     }
   "
 
-  additions = purrr::map2(
-    path, content,
-    function(path, content) {
-      # base64encode() returns character(0) for an empty file
-      list(path = path, contents = paste(base64enc::base64encode(content), collapse = ""))
-    }
-  )
-
+  # Using the separate body field would change the blank lines in the message
   input = list(
     branch = list(repositoryNameWithOwner = repo, branchName = branch),
     expectedHeadOid = head,
-    message = list(
-      headline = sub("\n.*", "", message),
-      body = if (grepl("\n", message)) sub("^[^\n]*\n+", "", message) else ""
-    ),
-    fileChanges = list(additions = additions)
+    message = list(headline = message),
+    fileChanges = list(
+      additions = purrr::map2(path, content, ~list(path = .x, contents = encode_content(.y)))
+    )
   )
 
   res = tryCatch(
@@ -185,7 +244,7 @@ github_api_commit_files = function(repo, branch, head, path, content, message) {
     ghclass_graphql_timeout = function(e) NULL
   )
   if (is.null(res))
-    return(find_timed_out_commit(repo, branch, head, input[["message"]][["headline"]]))
+    return(find_timed_out_commit(repo, branch, head, path, message))
 
   commit = res[["data"]][["createCommitOnBranch"]][["commit"]]
 
@@ -196,19 +255,53 @@ github_api_commit_files = function(repo, branch, head, path, content, message) {
   commit
 }
 
+github_api_recent_commits = function(repo, branch) {
+  ghclass_api_v3_req(
+    endpoint = "GET /repos/:owner/:repo/commits",
+    owner = get_repo_owner(repo),
+    repo = get_repo_name(repo),
+    sha = branch,
+    limit = 30
+  )
+}
+
+github_api_commit_details = function(repo, sha) {
+  ghclass_api_v3_req(
+    endpoint = "GET /repos/:owner/:repo/commits/:ref",
+    owner = get_repo_owner(repo),
+    repo = get_repo_name(repo),
+    ref = sha,
+    limit = 100
+  )
+}
+
 # GitHub often finishes creating a large commit after the request has timed out
-find_timed_out_commit = function(repo, branch, head, headline, tries = 6, wait = 5) {
+find_timed_out_commit = function(repo, branch, head, path, message, tries = 6, wait = 5) {
+  # GitHub trims the message
+  squish = function(x) gsub("\\s+", " ", trimws(x))
+
+  is_match = function(commit) {
+    if (!identical(purrr::pluck(commit, "parents", 1, "sha"), head) ||
+        !identical(squish(commit[["commit"]][["message"]]), squish(message)))
+      return(FALSE)
+
+    # Someone else may have used the same message, unchanged files are not listed
+    files = github_api_commit_details(repo, commit[["sha"]])[["files"]]
+    all(purrr::map_chr(files, "filename") %in% path)
+  }
+
   for (i in seq_len(tries)) {
     Sys.sleep(wait)
-    cur = purrr::possibly(github_api_branch_get_ref, NULL)(repo, branch)
+    commit = purrr::possibly(
+      function() purrr::detect(github_api_recent_commits(repo, branch), is_match)
+    )()
 
-    if (identical(purrr::pluck(cur, "parents", 1, "sha"), head) &&
-        identical(sub("\n.*", "", cur[["commit"]][["message"]]), headline))
-      return(list(oid = cur[["sha"]], url = cur[["html_url"]]))
+    if (!is.null(commit))
+      return(list(oid = commit[["sha"]], url = commit[["html_url"]]))
   }
 
   stop(
-    "GitHub timed out and the commit was not found, it may be too large. ",
+    "GitHub did not respond in time and the commit was not found, it may be too large. ",
     "Check the repo before trying again.",
     call. = FALSE
   )

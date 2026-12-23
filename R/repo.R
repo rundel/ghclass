@@ -173,7 +173,7 @@ NULL
 #' @section Adding multiple files:
 #'
 #' When `repo_add_file()` is given more than one file, all of the files for a repository
-#' are added in a single commit, so actions triggered by a push run only once.
+#' are added in a single commit, so actions triggered by a push normally run only once.
 #'
 #' * If `message` is not provided the commit message is "Adding N files", or
 #'   "Adding file" and the path if only one file is added.
@@ -181,9 +181,12 @@ NULL
 #' * With `overwrite = FALSE`, files that already exist in the repository are reported as
 #'   failed and the remaining files are still committed.
 #'
-#' * If the commit fails, none of its files are added and each is reported as failed. This
-#'   includes the case where something else is pushed to the branch at the same time.
+#' * If GitHub rejects the commit, none of its files are added and each is reported as failed.
+#'   This includes the case where something else is pushed to the branch at the same time.
 #'   Other repositories are not affected.
+#'
+#' * If the repository has too many files for GitHub to list, the files are reported as failed
+#'   unless `overwrite = TRUE`, since existing files cannot be detected.
 #'
 #' * It is an error for two files to have the same path in the repository, e.g.
 #'   `a/hw.qmd` and `b/hw.qmd` when `preserve_path = FALSE`.
@@ -192,12 +195,12 @@ NULL
 #'   multiple files on top of an existing commit.
 #'
 #' * GitHub may time out on or reject large commits, so a warning is given if the files
-#'   total more than 20 MB. After a time out the branch is checked for up to about 30
-#'   seconds to see if the commit was created. If it is not found the files are reported as
+#'   total more than 20 MB. After a time out or a lost connection the branch
+#'   is checked for about 30 seconds to see if the commit was created. If it is not found the files are reported as
 #'   failed, but the commit may still appear later so check the repository before trying again.
 #'
 #' * Large files are best added one at a time. In testing a single 35 MB file could be added
-#'   but a 50 MB file was rejected, files of that size need to be pushed from a local clone,
+#'   but a 50 MB file was rejected. Files of that size need to be pushed from a local clone,
 #'   see [local_repo_push()].
 #'
 #' @param repo Character. Address of repository in `owner/name` format.
