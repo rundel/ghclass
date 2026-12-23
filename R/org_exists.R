@@ -3,7 +3,8 @@ github_api_get_org = function(org) {
 
   ghclass_api_v3_req(
     endpoint = "/orgs/:org",
-    org = org
+    org = org,
+    limit = NULL
   )
 }
 

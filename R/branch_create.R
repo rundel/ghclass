@@ -3,7 +3,8 @@ github_api_branch_get_ref = function(repo, branch) {
     endpoint = "GET /repos/:owner/:repo/commits/:ref",
     owner = get_repo_owner(repo),
     repo = get_repo_name(repo),
-    ref = paste0("heads/", branch)
+    ref = paste0("heads/", branch),
+    limit = NULL
   )
 
 }

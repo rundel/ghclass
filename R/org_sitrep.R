@@ -2,7 +2,8 @@ github_api_org = function(org) {
   ghclass_api_v3_req(
     endpoint = "GET /orgs/:org",
     org = org,
-    .send_headers = c(Accept = "application/vnd.github.surtur-preview+json")
+    .send_headers = c(Accept = "application/vnd.github.surtur-preview+json"),
+    limit = NULL
   )
 }
 

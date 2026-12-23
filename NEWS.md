@@ -36,6 +36,8 @@
 
 * Fixed a bug when reporting failures of non-API operations such as `local_repo_clone()`.
 
+* Fixed functions such as `repo_get_readme()` and `branch_create()` failing when `github_set_api_limit()` is set to a small value.
+
 * Functions that build GitHub URLs directly (`local_repo_clone()`, `repo_mirror()`, `action_add_badge()`, `repo_contributors()`, `action_artifact_download()`, and GraphQL queries) now honor `GITHUB_API_URL`, enabling use with GitHub Enterprise (#115).
 
 # ghclass 0.4.2

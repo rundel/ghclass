@@ -2,7 +2,8 @@ github_api_org_workflow_permissions = function(org) {
   ghclass_api_v3_req(
     endpoint = "GET /orgs/:org/actions/permissions/workflow",
     org = org,
-    .send_headers = c(Accept = "application/vnd.github+json")
+    .send_headers = c(Accept = "application/vnd.github+json"),
+    limit = NULL
   )
 }
 
