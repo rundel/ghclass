@@ -94,6 +94,10 @@ repo_tree(repo, path = ".", branch = NULL, recurse = TRUE)
 \code{repo_delete_file()}, \code{repo_modify_file()}, and \code{repo_put_file()} all invisibly
 return a list containing the results of the relevant GitHub API calls.
 
+\code{repo_add_file()} invisibly returns a list with an element for each repo, which is
+a list containing the result for each file. Files added in the same commit
+share the same result.
+
 \code{repo_ls()} returns a character vector of repo files in the given path.
 
 \code{repo_tree()} invisibly returns a character vector of the displayed paths.
@@ -106,7 +110,8 @@ attached as attributes if \code{include_details = TRUE}
 \item \code{repo_add_file()} - Add / update files in a GitHub repository.
 Note that due to delays in caching, files that have been added
 very recently might not yet be displayed as existing and might accidentally
-be overwritten.
+be overwritten. Multiple files are added to each repository in a single commit,
+see the section below for details.
 \item \code{repo_delete_file()} - Delete a file from a GitHub repository
 \item \code{repo_modify_file()} - Modify an existing file within a GitHub repository.
 \item \code{repo_ls()} - Low level function for listing the files in a GitHub Repository
@@ -116,6 +121,33 @@ be overwritten.
 \item \code{repo_get_readme()} - Low level function for retrieving the content of the \code{README.md} of a GitHub Repository
 }
 }
+\section{Adding multiple files}{
+
+
+When \code{repo_add_file()} is given more than one file, all of the files for a repository
+are added in a single commit, so actions triggered by a push run only once.
+\itemize{
+\item If \code{message} is not provided the commit message is "Adding N files", or
+"Adding file" and the path if only one file is added.
+\item With \code{overwrite = FALSE}, files that already exist in the repository are reported as
+failed and the remaining files are still committed.
+\item If the commit fails, none of its files are added and each is reported as failed. This
+includes the case where something else is pushed to the branch at the same time.
+Other repositories are not affected.
+\item It is an error for two files to have the same path in the repository, e.g.
+\code{a/hw.qmd} and \code{b/hw.qmd} when \code{preserve_path = FALSE}.
+\item A repository without any commits receives two commits, since GitHub can only add
+multiple files on top of an existing commit.
+\item GitHub may time out on or reject large commits, so a warning is given if the files
+total more than 20 MB. After a time out the branch is checked for up to about 30
+seconds to see if the commit was created. If it is not found the files are reported as
+failed, but the commit may still appear later so check the repository before trying again.
+\item Large files are best added one at a time. In testing a single 35 MB file could be added
+but a 50 MB file was rejected, files of that size need to be pushed from a local clone,
+see \code{\link[=local_repo_push]{local_repo_push()}}.
+}
+}
+
 \examples{
 \dontrun{
 repo = repo_create("ghclass-test", "repo_file_test", auto_init=TRUE)
@@ -138,6 +170,12 @@ repo_get_readme(repo, include_details = FALSE)
 repo_add_file(repo, file = system.file("DESCRIPTION", package="ghclass"))
 
 repo_get_file(repo, "DESCRIPTION", include_details = FALSE)
+
+# Multiple files are added in a single commit
+repo_add_file(
+  repo, file = system.file(c("NAMESPACE", "NEWS.md"), package="ghclass"),
+  message = "Add package files"
+)
 
 repo_delete_file(repo, "DESCRIPTION")
 

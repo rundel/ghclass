@@ -1,9 +1,13 @@
+# vars are glued into the query text while variables are sent as GraphQL variables
 github_api_v4_graphql = function(query, vars = list(), max_retries = 3L,
-                                 max_wait = github_get_max_wait()) {
+                                 max_wait = github_get_max_wait(), variables = NULL) {
   arg_is_chr_scalar(query)
 
   query = graphql_glue(query, vars)
   cap = if (is.null(max_wait)) 600 else max_wait
+
+  body = list(query = query)
+  body[["variables"]] = variables
 
   attempt = 0
   repeat {
@@ -13,11 +17,14 @@ github_api_v4_graphql = function(query, vars = list(), max_retries = 3L,
         Authorization = paste("bearer", github_get_token())
       ),
       encode = "json",
-      body = list(query = query),
+      body = body,
       status_httr_config()
     )
 
     res = httr::content(req)
+    # Gateway errors (e.g. a 504 when a request is too large) do not have a json body
+    if (!rlang::is_bare_list(res))
+      res = list()
     code = httr::status_code(req)
 
     wait = graphql_rate_limit_wait(req, res, code)
@@ -33,14 +40,24 @@ github_api_v4_graphql = function(query, vars = list(), max_retries = 3L,
     Sys.sleep(wait)
   }
 
+  msg = c(res[["message"]], unlist(purrr::map(res[["errors"]], "message")))
+
+  if (code == 429 || any(grepl("secondary rate limit|submitted too quickly", msg, ignore.case = TRUE)))
+    cli::cli_abort("{msg}", call = NULL, class = "ghclass_graphql_rate_limit")
+
   if (code >= 300) {
-    cli_stop("GitHub API v4 error code ({code}) - {res[['message']]}")
+    if (code %in% c(502, 504))
+      cli::cli_abort(
+        "GitHub API v4 error code ({code}) - the request timed out.",
+        call = NULL, class = "ghclass_graphql_timeout"
+      )
+    if (is.null(msg))
+      msg = httr::http_status(code)[["reason"]]
+    cli_stop("GitHub API v4 error code ({code}) - {msg}")
   }
 
-  if (!is.null(res$errors)) {
-    msgs = unlist(purrr::map(res$errors, "message"))
-    cli_stop(paste(msgs, collapse = "\n"))
-  }
+  if (!is.null(res[["errors"]]))
+    stop(paste(msg, collapse = "\n"), call. = FALSE)
 
   res
 }

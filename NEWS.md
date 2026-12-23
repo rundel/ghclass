@@ -1,5 +1,7 @@
 # ghclass (development version)
 
+* `repo_add_file()` now adds multiple files to a repo in a single commit, warns when they total more than 20 MB, and gives an error if two files have the same path in the repo (#133).
+
 * Added the missing `description` field to the R Markdown templates so they work with `rmarkdown::draft()` (#132).
 
 * `pages_create()` now reports a repo whose Pages site already exists with the requested settings as skipped rather than failed.
