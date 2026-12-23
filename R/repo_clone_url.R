@@ -1,13 +1,3 @@
-github_api_repo = function(repo) {
-  arg_is_chr_scalar(repo)
-
-  ghclass_api_v3_req(
-    endpoint = "GET /repos/:owner/:repo",
-    owner = get_repo_owner(repo),
-    repo = get_repo_name(repo)
-  )
-}
-
 #' @rdname repo_details
 #'
 #' @param type Character. Clone url type, either "https" or "ssh".

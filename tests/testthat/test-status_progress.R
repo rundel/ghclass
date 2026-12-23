@@ -95,21 +95,26 @@ test_that("repo_add_file() counts files and keeps API failure details", {
   files = c(files, withr::local_tempfile(lines = "y", fileext = ".txt"))
 
   local_mocked_bindings(
-    file_exists = function(...) FALSE,
-    repo_put_file = function(repo, path, ...) {
-      if (path == fs::path_file(files[2])) api_error_result() else ok_result()
-    }
+    github_api_repo_put_file = function(...) list(),
+    repo_head = function(...) list(repo = "org/r1", branch = "main", sha = "abc"),
+    github_api_repo_tree = function(...) list(tree = list()),
+    github_api_commit_files = function(...) stop(error(api_error_result()))
   )
 
+  details = c(
+    "\\-GitHub API error (422): Unprocessable Entity",
+    "  +- API message: Validation Failed",
+    "  \\- API docs: https://docs.github.com/rest"
+  )
   out = cli::cli_fmt(with_progress(repo_add_file("org/r1", files)))
   expect_equal(
     out,
     c(
+      paste0("x Failed to add file \"", fs::path_file(files[1]), "\" to repo \"org/r1\"."),
+      details,
       paste0("x Failed to add file \"", fs::path_file(files[2]), "\" to repo \"org/r1\"."),
-      "\\-GitHub API error (422): Unprocessable Entity",
-      "  +- API message: Validation Failed",
-      "  \\- API docs: https://docs.github.com/rest",
-      "x Added 1 of 2 files, 1 failed"
+      details,
+      "x Added 0 of 2 files, 2 failed"
     )
   )
 

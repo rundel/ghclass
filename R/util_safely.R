@@ -167,7 +167,7 @@ is_rate_limit_error = function(e) {
   if (is.null(e))
     return(FALSE)
 
-  if (inherits(e, "http_error_429"))
+  if (inherits(e, c("http_error_429", "ghclass_graphql_rate_limit")))
     return(TRUE)
 
   content = e[["response_content"]]

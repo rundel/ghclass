@@ -3,11 +3,16 @@ github_api_repo_put_file = function(repo, path, content, message, branch = NULL,
     endpoint = "PUT /repos/:owner/:repo/contents/:path",
     owner = get_repo_owner(repo), repo = get_repo_name(repo),
     path = path,
-    content = base64enc::base64encode(content),
+    content = encode_content(content),
     message = message,
     branch = branch,
     sha = sha
   )
+}
+
+# base64encode() returns character(0) for an empty file
+encode_content = function(content) {
+  paste(base64enc::base64encode(content), collapse = "")
 }
 
 #' @rdname repo_file
@@ -55,7 +60,7 @@ peer_github_api_repo_put_file = function(repo, path, content, message, branch, s
     endpoint = "PUT /repos/:owner/:repo/contents/:path",
     owner = get_repo_owner(repo), repo = get_repo_name(repo),
     path = path,
-    content = base64enc::base64encode(content),
+    content = encode_content(content),
     message = message, branch = branch
   )
 

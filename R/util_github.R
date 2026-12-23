@@ -47,7 +47,8 @@ github_api_repo_tree = function(repo, sha = NULL) {
     endpoint = "GET /repos/:owner/:repo/git/trees/:sha?recursive=1",
     owner = get_repo_owner(repo),
     repo = get_repo_name(repo),
-    sha = sha
+    sha = sha,
+    limit = NULL
   )
 }
 
@@ -168,19 +169,6 @@ find_file = function(repo, file, verbose = TRUE){
   )
 }
 
-
-file_exists = function(repo, path, branch = NULL){
-  arg_is_chr(repo, path)
-  arg_is_chr(branch, allow_null = TRUE)
-
-  files = repo_files(repo, branch)
-
-  purrr::map_lgl(path, ~.x %in% files[["path"]])
-
-}
-
-
-
 check_file_modification = function(repo, path, branch){
   arg_is_chr_scalar(repo, path, branch)
   commits = repo_commits(repo, branch = branch, path = path)
@@ -209,6 +197,8 @@ endpoint_verb = function(x) {
 }
 
 
+# Pass limit = NULL for single-object requests. Otherwise gh can apply the
+# record limit to the fields of an individual object.
 #' @rdname ghclass-internal
 #' @export
 ghclass_api_v3_req = function(
