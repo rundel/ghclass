@@ -85,16 +85,29 @@ repo_add_file = function(repo, file, message = NULL, repo_folder = NULL, branch 
 
 repo_file_path = function(file, repo_folder, preserve_path) {
   path = fs::path_norm(if (preserve_path) file else fs::path_file(file))
-  folder = if (is.null(repo_folder)) "." else fs::path_norm(sub("^/+", "", repo_folder))
+  folder = if (is.null(repo_folder)) "." else sub("^/+", "", repo_folder)
+  if (folder == "")
+    folder = "."
 
   outside = c(
     file[fs::is_absolute_path(path) | grepl("^\\.\\.(/|$)", path)],
-    repo_folder[grepl("^\\.\\.(/|$)", folder)]
+    repo_folder[fs::is_absolute_path(folder) | grepl("^\\.\\.(/|$)", fs::path_norm(folder))]
   )
   if (length(outside) != 0)
     cli_stop("The following {?is/are} not a relative path within the repository: {.val {outside}}")
 
   as.character(fs::path_norm(fs::path(folder, path)))
+}
+
+# A create-only PUT must omit the SHA even if the file appeared after preflight.
+add_one_file = function(repo, path, file, message, branch, overwrite) {
+  content = read_bin_file(file)
+  if (overwrite)
+    return(repo_put_file(repo, path, content, message, branch, verbose = FALSE))
+
+  if (is.null(message))
+    message = paste("Adding file", path)
+  purrr::safely(github_api_repo_put_file)(repo, path, content, message, branch)
 }
 
 # Returns a purrr::safely() style result for each file, files that are committed
@@ -105,9 +118,7 @@ add_files = function(repo, path, file, message, branch, overwrite) {
     if (!is.null(res[[1]]))
       return(res)
 
-    return(list(
-      repo_put_file(repo, path, read_bin_file(file), message, branch, verbose = FALSE)
-    ))
+    return(list(add_one_file(repo, path, file, message, branch, overwrite)))
   }
 
   res = vector("list", length(file))
@@ -121,8 +132,8 @@ add_files = function(repo, path, file, message, branch, overwrite) {
 
   # An empty repo has no commit to build on, so its first file has to be added separately
   if (is.null(head[["sha"]])) {
-    res[[1]] = repo_put_file(
-      head[["repo"]], path[1], read_bin_file(file[1]), message, head[["branch"]], verbose = FALSE
+    res[[1]] = add_one_file(
+      head[["repo"]], path[1], file[1], message, head[["branch"]], overwrite
     )
     if (failed(res[[1]])) {
       res[] = res[1]
@@ -132,7 +143,7 @@ add_files = function(repo, path, file, message, branch, overwrite) {
   } else {
     # Checking the commit being built on ensures that a file added in the meantime
     # causes the commit to be rejected rather than being overwritten
-    res = path_conflicts(head[["repo"]], head[["sha"]], path, overwrite)
+    res = path_conflicts(head[["repo"]], head[["sha"]], path, overwrite, known_head = TRUE)
   }
 
   add = purrr::map_lgl(res, is.null)
@@ -158,10 +169,21 @@ file_exists_result = function() {
 }
 
 # Returns a failed result for each path that cannot be added and NULL for the rest
-path_conflicts = function(repo, sha, path, overwrite) {
-  # GitHub gives a 409 for an empty repo and a 404 for a commit without any files
+path_conflicts = function(repo, sha, path, overwrite, known_head = FALSE) {
   tree = purrr::safely(github_api_repo_tree)(repo, sha)
-  tree = allow_error(tree, class = c("http_error_404", "http_error_409"), result = list(tree = list()))
+  if (inherits(error(tree), c("http_error_404", "http_error_409"))) {
+    # A create-only PUT is safe without a tree. For a mutation on an existing
+    # commit, verify that the tree really is empty before assuming no conflicts.
+    if (!known_head || overwrite)
+      return(vector("list", length(path)))
+
+    details = purrr::safely(github_api_commit_details)(repo, sha)
+    if (failed(details))
+      return(rep(list(details), length(path)))
+    empty_tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    if (identical(purrr::pluck(result(details), "commit", "tree", "sha"), empty_tree))
+      return(vector("list", length(path)))
+  }
   if (failed(tree))
     return(rep(list(tree), length(path)))
 
@@ -241,10 +263,11 @@ github_api_commit_files = function(repo, branch, head, path, content, message) {
 
   res = tryCatch(
     github_api_v4_graphql(query, variables = list(input = input)),
-    ghclass_graphql_timeout = function(e) NULL
+    ghclass_graphql_timeout = function(e) NULL,
+    ghclass_graphql_invalid_response = function(e) NULL
   )
   if (is.null(res))
-    return(find_timed_out_commit(repo, branch, head, path, message))
+    return(find_timed_out_commit(repo, branch, head, path, content, message))
 
   commit = res[["data"]][["createCommitOnBranch"]][["commit"]]
 
@@ -271,12 +294,20 @@ github_api_commit_details = function(repo, sha) {
     owner = get_repo_owner(repo),
     repo = get_repo_name(repo),
     ref = sha,
-    limit = 100
+    limit = 1
   )
 }
 
+# Git blob IDs include the object type and byte count before the raw content.
+blob_sha = function(content) {
+  header = c(charToRaw(paste("blob", length(content))), as.raw(0))
+  as.character(openssl::sha1(c(header, content)))
+}
+
 # GitHub often finishes creating a large commit after the request has timed out
-find_timed_out_commit = function(repo, branch, head, path, message, tries = 6, wait = 5) {
+find_timed_out_commit = function(repo, branch, head, path, content, message, tries = 6, wait = 5) {
+  expected = purrr::map_chr(content, blob_sha)
+
   # GitHub trims the message
   squish = function(x) gsub("\\s+", " ", trimws(x))
 
@@ -285,16 +316,26 @@ find_timed_out_commit = function(repo, branch, head, path, message, tries = 6, w
         !identical(squish(commit[["commit"]][["message"]]), squish(message)))
       return(FALSE)
 
-    # Someone else may have used the same message, unchanged files are not listed
-    files = github_api_commit_details(repo, commit[["sha"]])[["files"]]
-    all(purrr::map_chr(files, "filename") %in% path)
+    # The diff omits unchanged files. Check each blob in the candidate tree.
+    tree = github_api_repo_tree(repo, commit[["sha"]])[["tree"]]
+    idx = match(path, purrr::map_chr(tree, "path"))
+    if (anyNA(idx))
+      return(FALSE)
+
+    all(purrr::map_chr(tree[idx], "type") == "blob") &&
+      all(purrr::map_chr(tree[idx], "sha") == expected)
   }
 
   for (i in seq_len(tries)) {
     Sys.sleep(wait)
-    commit = purrr::possibly(
-      function() purrr::detect(github_api_recent_commits(repo, branch), is_match)
-    )()
+    commit = tryCatch(
+      purrr::detect(github_api_recent_commits(repo, branch), is_match),
+      error = function(e) {
+        if (is_rate_limit_error(e))
+          stop(e)
+        NULL
+      }
+    )
 
     if (!is.null(commit))
       return(list(oid = commit[["sha"]], url = commit[["html_url"]]))

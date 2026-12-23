@@ -26,10 +26,12 @@ github_api_v4_graphql = function(query, vars = list(), max_retries = 3L,
     )
 
     # Gateway errors (e.g. a 504 when a request is too large) may not have a json body
+    code = httr::status_code(req)
     res = tryCatch(httr::content(req), error = function(e) NULL)
     if (!rlang::is_bare_list(res))
       res = list()
-    code = httr::status_code(req)
+    if (code < 300 && !("data" %in% names(res)) && !length(res[["errors"]]))
+      abort_graphql("Invalid response from GitHub GraphQL API.", "ghclass_graphql_invalid_response")
 
     wait = graphql_rate_limit_wait(req, res, code)
 

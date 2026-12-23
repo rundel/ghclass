@@ -95,7 +95,7 @@ test_that("repo_add_file() counts files and keeps API failure details", {
   files = c(files, withr::local_tempfile(lines = "y", fileext = ".txt"))
 
   local_mocked_bindings(
-    repo_put_file = function(...) ok_result(),
+    github_api_repo_put_file = function(...) list(),
     repo_head = function(...) list(repo = "org/r1", branch = "main", sha = "abc"),
     github_api_repo_tree = function(...) list(tree = list()),
     github_api_commit_files = function(...) stop(error(api_error_result()))

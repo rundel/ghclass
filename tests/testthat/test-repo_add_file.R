@@ -56,9 +56,9 @@ local_mock_github = function(repo = list(), ref = "head", tree = list(), truncat
         respond(put, list(commit = list(sha = "first")))
       } else if (grepl("/commits$", endpoint)) {
         log[["commits_branch"]] = args[["sha"]]
-        commits
+        respond(commits, commits)
       } else if (grepl("/commits/:ref$", endpoint)) {
-        details
+        respond(details, details)
       } else {
         stop("Unexpected request ", endpoint)
       }
@@ -224,7 +224,8 @@ test_that("existing files are not overwritten when they cannot all be listed", {
 test_that("files can be added to a repo that has commits but no files", {
   local_status_output()
   files = abc_files()
-  log = local_mock_github(tree = 404)
+  empty = list(commit = list(tree = list(sha = "4b825dc642cb6eb9a060e54bf8d69288fbee4904")))
+  log = local_mock_github(tree = 404, details = empty)
   run_add("org/r1", files)
   expect_equal(paths(log[["inputs"]][[1]]), files)
 })
@@ -259,6 +260,9 @@ test_that("failures before the commit are reported for every file", {
   check("Repository is archived and is read-only.", repo = list(archived = TRUE))
   check("api 500", ref = 500)
   check("api 500", tree = 500)
+  check("api 404", tree = 404, details = list(commit = list(tree = list(sha = "nonempty"))))
+  check("api 409", tree = 409)
+  check("api 500", tree = 404, details = 500)
 })
 
 test_that("a rejected commit only affects its own repo", {
@@ -302,6 +306,8 @@ test_that("invalid files are rejected before any request", {
     repo_add_file("org/r1", c("a.txt", "../y/a.txt"), repo_folder = "b", preserve_path = TRUE),
     "not a relative path"
   ))
+  for (folder in c("C:/foo", "~/foo", "a/../../foo"))
+    expect_error(repo_add_file("org/r1", files[1], repo_folder = folder), "not a relative path")
   expect_equal(repo_add_file(c("org/r1", "org/r2"), character()), list())
   expect_length(log[["requests"]], 0)
 })
@@ -314,6 +320,8 @@ test_that("paths in the repo are normalized and results keep the names of the fi
   x = run_add("org/r1", c(one = "./x/a.txt", two = "y/a.txt"), repo_folder = "/b/", preserve_path = TRUE)
   expect_equal(paths(log[["inputs"]][[1]]), c("b/x/a.txt", "b/y/a.txt"))
   expect_named(x[["res"]][[1]], c("one", "two"))
+  for (folder in c("assignments/..", "a/b/../..", "/", ""))
+    expect_equal(repo_file_path(files, folder, TRUE), files)
 })
 
 test_that("a warning is given once when the files are too large for one commit", {
@@ -338,21 +346,27 @@ test_that("a commit that is created after a timeout is found", {
   )
   later = list(sha = "later", commit = list(message = "Other"), parents = list(list(sha = "ours")))
   timeout = function(input) list(status = 504L, content = "")
-  add = function(commits, files = "a", commit = timeout, message = "Title\r\n\r\nBody ") {
+  blobs = list(
+    list(path = "b", type = "blob", sha = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"),
+    list(path = "a", type = "blob", sha = "2e65efe2a145dda7ee51d1741299f848e5bf752e")
+  )
+  add = function(commits, tree = blobs, commit = timeout, message = "Title\r\n\r\nBody ") {
     log <<- local_mock_github(
-      commit = commit, commits = commits, details = list(files = purrr::map(files, ~list(filename = .x)))
+      commit = commit, commits = commits, tree = tree
     )
-    github_api_commit_files("org/r1", "dev", "head", c("a", "b"), list(raw(), raw()), message)
+    github_api_commit_files("org/r1", "dev", "head", c("a", "b"), list(charToRaw("a"), raw()), message)
   }
   log = NULL
 
   expect_equal(add(list(later, ours)), list(oid = "ours", url = "url"))
   expect_equal(log[["commits_branch"]], "dev")
+  expect_equal(log[["tree"]], "ours")
   expect_equal(sleeps, 1)
 
   for (commit in list(
     function(input) list(status = 502L, content = ""),
     function(input) stop("Empty reply from server"),
+    function(input) list(content = "<html>gateway</html>"),
     function(input) list(content = list(errors = list(list(message = "This may be the result of a timeout"))))
   ))
     expect_equal(add(list(ours), commit = commit)[["oid"]], "ours")
@@ -360,7 +374,13 @@ test_that("a commit that is created after a timeout is found", {
   sleeps = 0
   expect_error(add(list(later)), "commit was not found")
   expect_equal(sleeps, 6)
-  expect_error(add(list(ours), files = c("a", "z")), "commit was not found")
+  expect_error(add(list(ours), tree = list()), "commit was not found")
+  expect_error(add(list(ours), tree = blobs[1]), "commit was not found")
+  wrong = blobs
+  wrong[[1]][["sha"]] = "other"
+  expect_error(add(list(ours), tree = wrong), "commit was not found")
+  expect_error(add(429), class = "http_error_429")
+  expect_error(add(list(ours), tree = 429), class = "http_error_429")
   expect_error(add(list(ours), message = "Different"), "commit was not found")
   ours[["parents"]] = list(list(sha = "older"))
   expect_error(add(list(ours)), "commit was not found")
@@ -375,9 +395,9 @@ test_that("looking for a commit continues after a failed request", {
       if (tries == 1) stop("server error")
       list(list(sha = "ours", commit = list(message = "m"), parents = list(list(sha = "head"))))
     },
-    github_api_commit_details = function(...) list(files = list())
+    github_api_repo_tree = function(...) list(tree = list(list(path = "a", type = "blob", sha = blob_sha(raw()))))
   )
-  expect_equal(find_timed_out_commit("org/r1", "main", "head", "a", "m")[["oid"]], "ours")
+  expect_equal(find_timed_out_commit("org/r1", "main", "head", "a", list(raw()), "m")[["oid"]], "ours")
 })
 
 test_that("github_api_v4_graphql() classifies errors and only retries rate limits", {
@@ -412,4 +432,35 @@ test_that("github_api_v4_graphql() classifies errors and only retries rate limit
   x = run(403L, list(message = "API rate limit exceeded"), list(`x-ratelimit-remaining` = "0"))
   expect_equal(x[["n"]], 4)
   expect_false(x[["limited"]])
+})
+
+test_that("create-only uploads never adopt a concurrent writer's SHA", {
+  local_status_output()
+  files = abc_files()
+  for (paths in list(files[1], files)) {
+    log = local_mock_github(ref = 409, put = 422)
+    x = run_add("org/r1", paths)
+    expect_false(any(grepl("^GET .*/contents/", log[["requests"]])))
+    expect_null(log[["puts"]][[1]][["sha"]])
+    expect_length(log[["inputs"]], 0)
+    expect_true(all(purrr::map_lgl(x[["res"]][[1]], failed)))
+  }
+})
+
+test_that("malformed GraphQL responses do not report zero commits", {
+  local_mock_github()
+  local_mocked_bindings(content = function(...) stop("Invalid JSON"), .package = "httr")
+  expect_error(github_api_v4_graphql("query"), class = "ghclass_graphql_invalid_response")
+  expect_equal(repo_n_commits("org/r1", quiet = TRUE),
+               tibble::tibble(repo = "org/r1", branch = NA_character_, n = NA_integer_))
+})
+
+test_that("rate limits while verifying a timeout stop the batch", {
+  local_status_output()
+  files = abc_files()
+  local_mocked_bindings(Sys.sleep = function(...) NULL, .package = "base")
+  log = local_mock_github(commit = function(input) list(status = 504L, content = ""), commits = 429)
+  expect_error(run_add(c("org/r1", "org/r2"), files), class = "ghclass_rate_limit_error")
+  expect_length(log[["inputs"]], 1)
+  expect_equal(sum(grepl("/commits$", log[["requests"]])), 1)
 })

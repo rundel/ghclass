@@ -32,6 +32,7 @@ Imports:
     httr,
     httr2,
     lubridate,
+    openssl,
     purrr,
     rlang,
     stringr (>= 1.5.0),
