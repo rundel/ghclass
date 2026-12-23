@@ -6,7 +6,8 @@ github_api_action_run_usage = function(repo, run_id) {
     endpoint = "GET /repos/{owner}/{repo}/actions/runs/{run_id}/timing",
     owner = get_repo_owner(repo),
     repo = get_repo_name(repo),
-    run_id = run_id
+    run_id = run_id,
+    limit = NULL
   )
 }
 

@@ -1,6 +1,7 @@
 github_api_whoami = function() {
   ghclass_api_v3_req(
-    endpoint = "GET /user"
+    endpoint = "GET /user",
+    limit = NULL
   )
 }
 

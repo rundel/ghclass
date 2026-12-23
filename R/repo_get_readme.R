@@ -6,7 +6,8 @@ github_api_repo_get_readme = function(repo, branch = NULL) {
     endpoint = "GET /repos/:owner/:repo/readme",
     owner = get_repo_owner(repo),
     repo = get_repo_name(repo),
-    ref = branch
+    ref = branch,
+    limit = NULL
   )
 }
 

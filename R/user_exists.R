@@ -3,7 +3,8 @@ github_api_get_user = function(user) {
 
   ghclass_api_v3_req(
     endpoint = "/users/:username",
-    username = user
+    username = user,
+    limit = NULL
   )
 }
 

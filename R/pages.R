@@ -44,7 +44,8 @@ github_api_pages = function(repo) {
   ghclass_api_v3_req(
     endpoint = "GET /repos/:owner/:repo/pages",
     owner = get_repo_owner(repo),
-    repo = get_repo_name(repo)
+    repo = get_repo_name(repo),
+    limit = NULL
   )
 }
 
