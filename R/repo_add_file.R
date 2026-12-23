@@ -219,7 +219,8 @@ github_api_branch_ref = function(repo, branch) {
     endpoint = "GET /repos/:owner/:repo/git/ref/:ref",
     owner = get_repo_owner(repo),
     repo = get_repo_name(repo),
-    ref = paste0("heads/", branch)
+    ref = paste0("heads/", branch),
+    limit = NULL
   )
 }
 
@@ -294,8 +295,7 @@ github_api_commit_details = function(repo, sha) {
     owner = get_repo_owner(repo),
     repo = get_repo_name(repo),
     ref = sha,
-    # gh also applies the limit to the fields of the commit, so it cannot be small
-    limit = 100
+    limit = NULL
   )
 }
 

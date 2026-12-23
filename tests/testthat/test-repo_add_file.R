@@ -58,7 +58,6 @@ local_mock_github = function(repo = list(), ref = "head", tree = list(), truncat
         log[["commits_branch"]] = args[["sha"]]
         respond(commits, commits)
       } else if (grepl("/commits/:ref$", endpoint)) {
-        log[["details_limit"]] = args[["limit"]]
         respond(details, details)
       } else {
         stop("Unexpected request ", endpoint)
@@ -222,6 +221,35 @@ test_that("existing files are not overwritten when they cannot all be listed", {
   expect_length(log[["inputs"]], 1)
 })
 
+test_that("the API result limit does not truncate individual objects during uploads", {
+  withr::local_options(ghclass.api.limit = 1L)
+  local_mocked_bindings(github_get_token = function(...) "")
+
+  # Mock below gh so that its pagination and response handling still run.
+  mock = function(req, ...) {
+    path = httr2::url_parse(req[["url"]])[["path"]]
+    body = switch(
+      basename(path),
+      r1 = '{"id":1,"full_name":"org/r1","default_branch":"main"}',
+      main = '{"ref":"refs/heads/main","object":{"sha":"abc"}}',
+      abc = '{"sha":"abc","tree":[{"path":"a.txt","type":"blob"}],"truncated":false}',
+      empty = '{"sha":"empty","commit":{"tree":{"sha":"tree-id"}}}',
+      a.txt = '{"name":"a.txt","sha":"blob-id","content":"YQ=="}',
+      stop("Unexpected request ", path)
+    )
+    httr2::response(200, headers = list(`content-type` = "application/json"), body = charToRaw(body))
+  }
+  local_mocked_bindings(req_perform = mock, .package = "httr2")
+
+  expect_equal(repo_head("org/r1"), list(repo = "org/r1", branch = "main", sha = "abc"))
+  conflicts = path_conflicts("org/r1", "abc", c("a.txt", "b.txt"), FALSE, known_head = TRUE)
+  expect_match(conditionMessage(error(conflicts[[1]])), "File already exists")
+  expect_null(conflicts[[2]])
+  details = github_api_commit_details("org/r1", "empty")
+  expect_equal(details[["commit"]][["tree"]][["sha"]], "tree-id")
+  expect_equal(attr(repo_get_file("org/r1", "a.txt"), "sha"), "blob-id")
+})
+
 test_that("files can be added to a repo that has commits but no files", {
   local_status_output()
   files = abc_files()
@@ -229,8 +257,6 @@ test_that("files can be added to a repo that has commits but no files", {
   log = local_mock_github(tree = 404, details = empty)
   run_add("org/r1", files)
   expect_equal(paths(log[["inputs"]][[1]]), files)
-  # gh truncates the commit itself if it has more fields than the limit
-  expect_equal(log[["details_limit"]], 100)
 })
 
 test_that("the first file is added separately to an empty repo", {

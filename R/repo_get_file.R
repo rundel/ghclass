@@ -9,7 +9,8 @@ github_api_repo_get_file = function(repo, path, branch = NULL) {
     owner = get_repo_owner(repo),
     repo = get_repo_name(repo),
     path = path,
-    ref = branch
+    ref = branch,
+    limit = NULL
   )
 
 }

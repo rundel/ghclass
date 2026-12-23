@@ -5,6 +5,7 @@ github_api_repo = function(repo) {
     endpoint = "GET /repos/:owner/:repo",
     owner = get_repo_owner(repo),
     repo = get_repo_name(repo),
+    limit = NULL,
     # Needed for template repos
     .send_headers = c(Accept = "application/vnd.github.baptiste-preview+json")
   )
