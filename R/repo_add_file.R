@@ -294,7 +294,8 @@ github_api_commit_details = function(repo, sha) {
     owner = get_repo_owner(repo),
     repo = get_repo_name(repo),
     ref = sha,
-    limit = 1
+    # gh also applies the limit to the fields of the commit, so it cannot be small
+    limit = 100
   )
 }
 

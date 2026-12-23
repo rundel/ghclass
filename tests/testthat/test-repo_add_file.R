@@ -58,6 +58,7 @@ local_mock_github = function(repo = list(), ref = "head", tree = list(), truncat
         log[["commits_branch"]] = args[["sha"]]
         respond(commits, commits)
       } else if (grepl("/commits/:ref$", endpoint)) {
+        log[["details_limit"]] = args[["limit"]]
         respond(details, details)
       } else {
         stop("Unexpected request ", endpoint)
@@ -228,6 +229,8 @@ test_that("files can be added to a repo that has commits but no files", {
   log = local_mock_github(tree = 404, details = empty)
   run_add("org/r1", files)
   expect_equal(paths(log[["inputs"]][[1]]), files)
+  # gh truncates the commit itself if it has more fields than the limit
+  expect_equal(log[["details_limit"]], 100)
 })
 
 test_that("the first file is added separately to an empty repo", {
@@ -424,6 +427,10 @@ test_that("github_api_v4_graphql() classifies errors and only retries rate limit
     expect_true(x[["limited"]])
     expect_equal(x[["n"]], 4)
   }
+
+  x = run(200L, list(message = "You have exceeded a secondary rate limit"))
+  expect_true(x[["limited"]])
+  expect_equal(x[["n"]], 4)
 
   x = run(429L, "")
   expect_true(x[["limited"]])

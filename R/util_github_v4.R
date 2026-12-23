@@ -30,7 +30,8 @@ github_api_v4_graphql = function(query, vars = list(), max_retries = 3L,
     res = tryCatch(httr::content(req), error = function(e) NULL)
     if (!rlang::is_bare_list(res))
       res = list()
-    if (code < 300 && !("data" %in% names(res)) && !length(res[["errors"]]))
+    if (code < 300 && !("data" %in% names(res)) && !length(res[["errors"]]) &&
+        !graphql_blocked(graphql_messages(res)))
       abort_graphql("Invalid response from GitHub GraphQL API.", "ghclass_graphql_invalid_response")
 
     wait = graphql_rate_limit_wait(req, res, code)
