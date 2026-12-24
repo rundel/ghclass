@@ -84,7 +84,7 @@ action_remove_badge = function(repo, workflow_pat = ".*?", file = "README.md") {
     repo, workflow_pat,
     function(repo, workflow_pat) {
       pattern = glue::glue(
-        "\\[!\\[{workflow_pat}\\]\\(.*?\\)\\]\\(https?://[^/]+/.*?/actions.*?\\)\\s*"
+        "\\[!\\[({workflow_pat})\\]\\(.*?\\)\\]\\(https?://[^/]+/.*?/actions.*?\\)\\s*"
       )
 
       repo_txt = format_repo(repo, NULL, file)
@@ -93,7 +93,7 @@ action_remove_badge = function(repo, workflow_pat = ".*?", file = "README.md") {
         repo = repo, path = file, pattern = pattern, content = "",
         method = "replace", all = TRUE,
         message = paste0("Remove workflow badges from ", repo_txt),
-        branch = NULL
+        branch = NULL, sub_func = gsub_badge
       )
 
       status_msg(
@@ -105,4 +105,11 @@ action_remove_badge = function(repo, workflow_pat = ".*?", file = "README.md") {
   )
 
   invisible(res)
+}
+
+# gsub() on one badge at a time, a pattern can otherwise match across several badges
+gsub_badge = function(pattern, replacement, x) {
+  badges = gregexpr("(?s)\\[!\\[((?!\\[!\\[).)*?\\]\\([^]]*\\)\\]\\([^)]*\\)\\s*", x, perl = TRUE)
+  regmatches(x, badges) = purrr::map(regmatches(x, badges), ~ gsub(pattern, replacement, .x))
+  x
 }
