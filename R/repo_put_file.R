@@ -35,8 +35,8 @@ repo_put_file = function(repo, path, content, message = NULL, branch = NULL, ver
 
   # To update an existing file we need its current SHA,
   # if the file does not exist this will be NULL.
-  cur_file = repo_get_file(repo, path, branch, quiet=TRUE)
-  sha = attr(cur_file, "sha")
+  cur_file = purrr::possibly(github_api_repo_get_file, NULL)(repo, path, branch)
+  sha = cur_file[["sha"]]
 
   res = purrr::safely(github_api_repo_put_file)(repo, path, content, message, branch, sha)
 

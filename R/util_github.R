@@ -116,8 +116,25 @@ org_accept_invite = function(org, user, pat) {
   invisible(res)
 }
 
+github_api_repo_blob = function(repo, sha) {
+  ghclass_api_v3_req(
+    endpoint = "GET /repos/:owner/:repo/git/blobs/:file_sha",
+    owner = get_repo_owner(repo),
+    repo = get_repo_name(repo),
+    file_sha = sha,
+    limit = NULL
+  )
+}
+
 # Extracts base64 encoded content from files
 extract_content = function(repo, path, file, include_details = TRUE, quiet = FALSE) {
+  # The contents API returns no content for files larger than 1 MB
+  if (identical(file[["encoding"]], "none")) {
+    blob = purrr::possibly(github_api_repo_blob, NULL)(repo, file[["sha"]])
+    file[["content"]] = blob[["content"]]
+    file[["encoding"]] = blob[["encoding"]]
+  }
+
   if (is.null(file) | is.null(file[["content"]])) {
     if (!quiet)
       cli::cli_alert_danger(
