@@ -56,7 +56,8 @@ repo_modify_file = function(repo, path, pattern, content, method = c("replace", 
 
 # Returns a purrr::safely() style result so callers can report the outcome
 # with their own messages via status_msg()
-modify_file = function(repo, path, pattern, content, method, all, message, branch) {
+modify_file = function(repo, path, pattern, content, method, all, message, branch,
+                       sub_func = if (all) gsub else sub) {
   cur_content = repo_get_file(repo = repo, path = path, branch = branch, quiet = TRUE)
 
   if (is.null(cur_content))
@@ -64,9 +65,6 @@ modify_file = function(repo, path, pattern, content, method, all, message, branc
 
   if (!is.character(cur_content))
     return(failed_result("Cannot modify non-text file."))
-
-  if (all) sub_func = gsub
-  else     sub_func = sub
 
   pattern = paste0("(", pattern, ")")
 
