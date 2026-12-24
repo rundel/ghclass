@@ -35,8 +35,11 @@ repo_add_team = function(
              "Requested orgs: {.val {org}}")
   }
 
-  repo = unique(repo)
-  team = unique(team)
+  # Repos and teams of the same length are already paired
+  if (length(repo) != length(team)) {
+    repo = unique(repo)
+    team = unique(team)
+  }
 
   d = tibble::tibble(team, repo)
   d = dplyr::distinct(d)
