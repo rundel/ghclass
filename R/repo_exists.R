@@ -28,7 +28,7 @@ repo_exists = function(repo, strict = FALSE, quiet = FALSE) {
   cur_names = purrr::map_chr(repo_details, c("result","full_name"), .default = NA)
   cur_names = replace_nas(cur_names, repo)
 
-  renamed = cur_names != repo
+  renamed = tolower(cur_names) != tolower(repo)
 
   if (!quiet) {
     purrr::walk2(
