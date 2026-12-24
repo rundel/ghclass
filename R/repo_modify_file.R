@@ -70,6 +70,10 @@ modify_file = function(repo, path, pattern, content, method, all, message, branc
 
   pattern = paste0("(", pattern, ")")
 
+  # Inserted content is literal text, not a replacement expression
+  if (method != "replace")
+    content = gsub("\\", "\\\\", content, fixed = TRUE)
+
   content = switch(
     method,
     replace = content,
