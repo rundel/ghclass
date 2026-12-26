@@ -35,11 +35,15 @@ local_repo_rename = function(repo_dir, pattern, replacement) {
   repos = repo_dir_helper(repo_dir)
   cur_repos = repos
 
+  # match directory names only, the rest of the path stays as it is
+  old_names = fs::path_file(cur_repos)
+  new_names = old_names
   for(i in seq_along(pattern)) {
-    repos = sub(pattern[i], replacement[i], repos)
+    new_names = sub(pattern[i], replacement[i], new_names)
   }
 
-  sub = repos != cur_repos
+  sub = new_names != old_names
+  repos = fs::path(fs::path_dir(cur_repos), new_names)
 
   res = status_scope(
     "Renaming repos", sum(sub),
