@@ -1,5 +1,7 @@
 # ghclass (development version)
 
+* `local_repo_rename()` now applies `pattern` to the directory names, as documented, rather than to the full paths. Anchored patterns such as `"^hw1-"` renamed nothing, and a pattern that also matched a parent directory made the rename fail.
+
 * `repo_add_file()` now adds multiple files to a repo in a single commit (#133).
 
 * `repo_add_file()` now warns when files total more than 20 MB, and gives an error for directories, paths outside of the repo, and files that have the same path in the repo.
