@@ -8,6 +8,6 @@ test_that("patterns apply to directory names, not to the full path", {
   suppressMessages(local_repo_rename(repos, "hw1-(.*)", "\\1"))
   expect_setequal(list.files(repos), c("alice", "bob"))
 
-  suppressMessages(local_repo_rename(repos, "^a", "A"))
-  expect_setequal(list.files(repos), c("Alice", "bob"))
+  suppressMessages(local_repo_rename(repos, "^a", "x"))
+  expect_setequal(list.files(repos), c("xlice", "bob"))
 })
